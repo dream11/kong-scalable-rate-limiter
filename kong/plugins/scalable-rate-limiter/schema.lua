@@ -57,6 +57,16 @@ return {
                         },
                     },
                     {
+                        -- Expose per-window usage of service-scoped buckets
+                        -- on kong.ctx.shared.ratelimit_usage (see
+                        -- expose_usage in handler.lua) for observer plugins.
+                        expose_usage = {
+                            type = "boolean",
+                            required = true,
+                            default = false,
+                        },
+                    },
+                    {
                         limit_by = {
                             type = "string",
                             default = "service",
