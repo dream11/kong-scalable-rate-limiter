@@ -1,4 +1,8 @@
 local policies = require "kong.plugins.scalable-rate-limiter.policies"
+local timestamp = require "kong.tools.timestamp"
+
+-- Values equal the window length in seconds for every period.
+local WINDOW_SECONDS = require "kong.plugins.scalable-rate-limiter.expiration"
 
 local kong = kong
 local ngx = ngx
@@ -60,6 +64,36 @@ local function get_usage(conf, identifier, current_timestamp, limits)
     return usage, stop
 end
 
+-- Exposes this request's bucket usage on kong.ctx.shared so observer
+-- plugins (metrics exporters, response-header decorators, ...) can consume
+-- it without coupling to this plugin's internals. Opt-in via
+-- config.expose_usage. Contract, one entry per configured period:
+--   kong.ctx.shared.ratelimit_usage = {
+--     limit_by = "service" | "header",  -- scope of the observed bucket
+--     windows  = { <period> = { limit = n, used = n, window_end_s = n } },
+--   }
+-- "used" is the bucket count as read at decision time (increments land in
+-- the log phase, so the current request is not yet included). window_end_s
+-- pins the reading to the window it was taken in: consumers must not
+-- re-derive window boundaries later (e.g. in their log phase), or readings
+-- from requests that straddle a boundary get attributed to the wrong window.
+-- With limit_by: header the exposed bucket belongs to THIS request's client;
+-- consumers deciding to aggregate per-client usage own the cardinality that
+-- implies (limit_by lets them filter scopes).
+local function expose_usage(usage, limit_by, current_timestamp)
+    local periods = timestamp.get_timestamps(current_timestamp)
+
+    local windows = {}
+    for period, u in pairs(usage) do
+        windows[period] = {
+            limit        = u.limit,
+            used         = u.limit - u.remaining,
+            window_end_s = periods[period] / 1000 + WINDOW_SECONDS[period],
+        }
+    end
+    kong.ctx.shared.ratelimit_usage = { limit_by = limit_by, windows = windows }
+end
+
 local function increment(premature, conf, ...)
     if premature then
         return
@@ -89,6 +123,11 @@ function RateLimitingHandler:access(conf)
     local usage, stop, err = get_usage(conf, identifier, current_timestamp, limits)
     if err then
         kong.log.err("failed to get usage: ", tostring(err))
+    end
+
+    -- Pure context write: no storage or network.
+    if usage and conf.expose_usage then
+        expose_usage(usage, conf.limit_by, current_timestamp)
     end
 
     -- If get_usage succeeded and limit has been crossed
