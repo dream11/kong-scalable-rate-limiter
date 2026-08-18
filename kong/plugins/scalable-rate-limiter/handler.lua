@@ -69,14 +69,18 @@ end
 -- it without coupling to this plugin's internals. Opt-in via
 -- config.expose_usage. Contract, one entry per configured period:
 --   kong.ctx.shared.ratelimit_usage = {
---     windows = { <period> = { limit = n, used = n, window_end_s = n } },
+--     limit_by = "service" | "header",  -- scope of the observed bucket
+--     windows  = { <period> = { limit = n, used = n, window_end_s = n } },
 --   }
 -- "used" is the bucket count as read at decision time (increments land in
 -- the log phase, so the current request is not yet included). window_end_s
 -- pins the reading to the window it was taken in: consumers must not
 -- re-derive window boundaries later (e.g. in their log phase), or readings
 -- from requests that straddle a boundary get attributed to the wrong window.
-local function expose_usage(usage, current_timestamp)
+-- With limit_by: header the exposed bucket belongs to THIS request's client;
+-- consumers deciding to aggregate per-client usage own the cardinality that
+-- implies (limit_by lets them filter scopes).
+local function expose_usage(usage, limit_by, current_timestamp)
     local periods = timestamp.get_timestamps(current_timestamp)
 
     local windows = {}
@@ -87,7 +91,7 @@ local function expose_usage(usage, current_timestamp)
             window_end_s = periods[period] / 1000 + WINDOW_SECONDS[period],
         }
     end
-    kong.ctx.shared.ratelimit_usage = { windows = windows }
+    kong.ctx.shared.ratelimit_usage = { limit_by = limit_by, windows = windows }
 end
 
 local function increment(premature, conf, ...)
@@ -121,11 +125,9 @@ function RateLimitingHandler:access(conf)
         kong.log.err("failed to get usage: ", tostring(err))
     end
 
-    -- Pure context write: no storage or network. Service-scoped buckets
-    -- only -- they describe shared capacity; per-client (header) buckets are
-    -- omitted so consumers are not tempted into unbounded cardinality.
-    if usage and conf.expose_usage and conf.limit_by == "service" then
-        expose_usage(usage, current_timestamp)
+    -- Pure context write: no storage or network.
+    if usage and conf.expose_usage then
+        expose_usage(usage, conf.limit_by, current_timestamp)
     end
 
     -- If get_usage succeeded and limit has been crossed

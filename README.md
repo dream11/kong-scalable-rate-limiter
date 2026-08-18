@@ -82,17 +82,18 @@ OR
 | redis_pool_size | integer | 4 | true | Pool size of redis connection pool |
 | redis_backlog | integer | 1 | true | Size of redis connection pool backlog  queue|
 | error_message | string | API rate limit exceeded | true | Error message sent when rate limit is exhausted |
-| expose_usage | boolean | false | true | Expose per-window usage of service-scoped buckets on `kong.ctx.shared` for observer plugins (see below) |
+| expose_usage | boolean | false | true | Expose the per-window usage of this request's rate-limit bucket on `kong.ctx.shared` for observer plugins (see below) |
 
 ## Observing bucket usage (`expose_usage`)
 
-With `expose_usage: true` and `limit_by: service`, the plugin publishes the current
-request's bucket usage on the request context during the access phase, so other
-plugins (metrics exporters, response-header decorators, ...) can consume it
-without coupling to this plugin's internals:
+With `expose_usage: true`, the plugin publishes the current request's bucket
+usage on the request context during the access phase, so other plugins
+(metrics exporters, response-header decorators, ...) can consume it without
+coupling to this plugin's internals:
 
 ```lua
 kong.ctx.shared.ratelimit_usage = {
+  limit_by = "service",  -- scope of the observed bucket: "service" or "header"
   windows = {
     -- one entry per configured period
     second = { limit = 100,  used = 42,   window_end_s = 1787000001 },
@@ -109,9 +110,11 @@ Notes for consumers:
   in. Use it as the window identity -- do not re-derive window boundaries
   later (e.g. in a log phase), or readings from requests that straddle a
   window boundary get attributed to the wrong window.
-- Per-client (`limit_by: header`) buckets are deliberately not exposed: they
-  describe one client each, and per-client consumption invites unbounded
-  cardinality in downstream metric systems.
+- With `limit_by: header` the exposed bucket belongs to *this request's*
+  client -- ideal for per-request consumers (e.g. emitting `RateLimit-*`
+  response headers for the caller). Consumers that aggregate per-client
+  usage into metrics own the cardinality that implies; the `limit_by` field
+  lets them filter to the scopes they want.
 - This is a pure context write: no shared memory, storage, or network I/O is
   performed by the plugin, and nothing changes when no consumer reads it.
 
